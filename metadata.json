@@ -1,0 +1,5 @@
+{
+  "name": "CADCraft",
+  "description": "Computer-aided design and drafting in the browser: command line, object snaps, layers, dimensions, hatches, and DXF/SVG drawings.",
+  "requestFramePermissions": []
+}
