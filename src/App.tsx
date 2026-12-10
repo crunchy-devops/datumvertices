@@ -9,13 +9,25 @@ import {
 } from './cad/commands';
 import { exportDrawingToSvg, parseDxf, serializeDxf } from './cad/dxf';
 import {
+  buildBreaklinesInDrawing,
+  buildDelaunayInDrawing,
+  type BreaklineOptions,
+  type DelaunayOptions,
+} from './cad/delaunay';
+import {
+  assignZFromTextLayer,
+  detectZTextLayers,
+  getLayerZTextEntries,
+  type AssignZOptions,
+  type LayerZTextEntry,
+} from './cad/elevation';
+import {
   applyConstraints,
   boundsContains,
   boundsIntersects,
   bulgeToArc,
   dist,
   distanceToEntity,
-  drawingBounds,
   entityBounds,
   findSnap,
   fitViewportToBounds,
@@ -24,6 +36,7 @@ import {
   moveEntityGrip,
   offsetEntity,
   polygonArea,
+  robustDrawingBounds,
   rotateEntity,
   scaleEntity,
   screenToWorld,
@@ -48,13 +61,24 @@ import type {
   Vec2,
   Viewport,
 } from './cad/types';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { AssignZModal, type ZModalTab } from './components/AssignZModal';
+import { BreaklinesModal } from './components/BreaklinesModal';
 import { CommandLine } from './components/CommandLine';
+import { DelaunayModal } from './components/DelaunayModal';
 import { HelpModal } from './components/HelpModal';
 import { LayersPanel } from './components/LayersPanel';
 import { MenuBar } from './components/MenuBar';
 import { PropertiesPanel } from './components/PropertiesPanel';
+import { SavedDrawingsModal } from './components/SavedDrawingsModal';
 import { StatusBar } from './components/StatusBar';
 import { ToolSetsPanel } from './components/ToolSetsPanel';
+import { auth, googleAuthProvider } from './lib/firebase';
+import {
+  saveBreaklinesToCloud,
+  saveDelaunayToCloud,
+  saveDrawingToCloud,
+} from './lib/drawingsApi';
 
 function downloadText(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -80,10 +104,12 @@ const DEFAULT_SETTINGS: DraftingSettings = {
     center: true,
     quadrant: true,
     intersection: true,
+    node: true,
   },
   lineweightDisplay: true,
   darkCanvas: true,
   showSystemCursor: false,
+  showPointZLabels: true,
 };
 
 export function App() {
@@ -118,6 +144,15 @@ export function App() {
   const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [showHelp, setShowHelp] = useState(false);
+  const [showAssignZ, setShowAssignZ] = useState(false);
+  const [assignZTab, setAssignZTab] = useState<ZModalTab>('assign');
+  const [assignZInspectLayer, setAssignZInspectLayer] = useState<string | undefined>(undefined);
+  const [showDelaunay, setShowDelaunay] = useState(false);
+  const [showBreaklines, setShowBreaklines] = useState(false);
+  const [showSavedDrawings, setShowSavedDrawings] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [activeSavedId, setActiveSavedId] = useState<number | null>(null);
+  const [savingCloud, setSavingCloud] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 960, height: 600 });
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -149,6 +184,14 @@ export function App() {
     setLogs((prev) => [...prev.slice(-120), { id, text, tone }]);
   }, []);
 
+  // Observe Firebase authentication state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setAuthUser(u);
+    });
+    return () => unsub();
+  }, []);
+
   // Keep browser tab title synced like cadcraft-web
   useEffect(() => {
     document.title = `${drawing.name}${drawing.dirty ? ' •' : ''} — CADCraft`;
@@ -172,7 +215,11 @@ export function App() {
   const zoomToDrawing = useCallback((targetDrawing: Drawing, w?: number, h?: number) => {
     const width = w ?? canvasSizeRef.current.width;
     const height = h ?? canvasSizeRef.current.height;
-    const bounds = drawingBounds(targetDrawing.entities);
+    const vis = new Set(targetDrawing.layers.filter((l) => l.on && !l.frozen).map((l) => l.name));
+    const visibleEntities = targetDrawing.entities.filter((e) => vis.has(e.layer));
+    const bounds = robustDrawingBounds(
+      visibleEntities.length > 0 ? visibleEntities : targetDrawing.entities,
+    );
     const vp = fitViewportToBounds(bounds, width, height);
     viewportRef.current = vp;
     setViewport(vp);
@@ -455,6 +502,29 @@ export function App() {
         appendLog(`EXPLODE: Exploded ${explodedCount} polyline(s).`, 'command');
         return;
       }
+      if (id === 'ASSIGNZ') {
+        setAssignZTab('assign');
+        setShowAssignZ(true);
+        return;
+      }
+      if (id === 'GETZ') {
+        setAssignZTab('inspect');
+        setAssignZInspectLayer(
+          drawingRef.current.layers.some((l) => l.name === 'terrain naturel')
+            ? 'terrain naturel'
+            : drawingRef.current.currentLayer,
+        );
+        setShowAssignZ(true);
+        return;
+      }
+      if (id === 'DELAUNAY') {
+        setShowDelaunay(true);
+        return;
+      }
+      if (id === 'BREAKLINES') {
+        setShowBreaklines(true);
+        return;
+      }
       if (id === 'LIST') {
         const sel = drawingRef.current.entities.filter((e) => selectedIdsRef.current.has(e.id));
         if (sel.length === 0) {
@@ -462,9 +532,15 @@ export function App() {
           return;
         }
         for (const e of sel.slice(0, 8)) {
-          if (e.type === 'line') {
+          if (e.type === 'point') {
+            const src = e.zSourceLayer ? ` [Z from "${e.zSourceLayer}"]` : '';
             appendLog(
-              `LINE #${e.handle} Layer=${e.layer} From (${e.p1.x.toFixed(3)},${e.p1.y.toFixed(3)}) To (${e.p2.x.toFixed(3)},${e.p2.y.toFixed(3)}) Len=${dist(e.p1, e.p2).toFixed(4)}`,
+              `POINT #${e.handle} Layer=${e.layer} X=${e.position.x.toFixed(3)} Y=${e.position.y.toFixed(3)} Z=${e.position.z.toFixed(3)}${src}`,
+              'info',
+            );
+          } else if (e.type === 'line') {
+            appendLog(
+              `LINE #${e.handle} Layer=${e.layer} From (${e.p1.x.toFixed(3)},${e.p1.y.toFixed(3)},${(e.p1.z ?? 0).toFixed(2)}) To (${e.p2.x.toFixed(3)},${e.p2.y.toFixed(3)},${(e.p2.z ?? 0).toFixed(2)}) Len=${dist(e.p1, e.p2).toFixed(4)}`,
               'info',
             );
           } else if (e.type === 'circle') {
@@ -530,6 +606,30 @@ export function App() {
       if (!cmd) return;
 
       switch (cmd.id) {
+        case 'POINT': {
+          const z = pt.z ?? 0;
+          commitEntities((d) => {
+            const { common, nextHandle } = allocateCommon(d);
+            return {
+              entities: [
+                ...d.entities,
+                {
+                  ...common,
+                  type: 'point',
+                  position: { x: pt.x, y: pt.y, z },
+                  markerSize: 0.25,
+                },
+              ],
+              nextHandle,
+            };
+          });
+          appendLog(
+            `POINT: (${pt.x.toFixed(3)}, ${pt.y.toFixed(3)}, ${z.toFixed(3)})`,
+            'info',
+          );
+          return;
+        }
+
         case 'LINE': {
           if (cmd.points.length === 0) {
             setActiveCmd({ ...cmd, points: [pt] });
@@ -1260,13 +1360,41 @@ export function App() {
         processToken(trimmed);
         return;
       }
+      // Support `GETZ <layer name with spaces>` directly in the command line
+      const getZMatch = trimmed.match(/^(?:GETZ|ZTEXT|LISTZ)(?:\s+(.+))?$/i);
+      if (!activeCmdRef.current && getZMatch) {
+        const requestedLayer = getZMatch[1]?.trim();
+        const target =
+          requestedLayer ||
+          (drawingRef.current.layers.some((l) => l.name === 'terrain naturel')
+            ? 'terrain naturel'
+            : drawingRef.current.currentLayer);
+        const entries = getLayerZTextEntries(drawingRef.current, target);
+        appendLog(
+          `GETZ "${target}": ${entries.length} Z value(s) found.`,
+          entries.length > 0 ? 'command' : 'error',
+        );
+        for (const e of entries.slice(0, 12)) {
+          appendLog(
+            `  #${e.handle} (${e.x.toFixed(3)}, ${e.y.toFixed(3)}) Z=${e.text} [${e.sourceLayer}]`,
+            'info',
+          );
+        }
+        if (entries.length > 12) {
+          appendLog(`  … and ${entries.length - 12} more (opened Z Elevation inspector).`, 'info');
+        }
+        setAssignZInspectLayer(target);
+        setAssignZTab('inspect');
+        setShowAssignZ(true);
+        return;
+      }
       // Multi-token script support (e.g., `line 0,0 @10,0 @0,5 c` or `circle 5,2 1` or `zoom e`)
       const tokens = trimmed.split(/\s+/);
       for (const tok of tokens) {
         processToken(tok);
       }
     },
-    [processToken],
+    [appendLog, processToken],
   );
 
   // Global keyboard shortcuts
@@ -1326,6 +1454,11 @@ export function App() {
         startCommand('SELECTALL');
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        setShowSavedDrawings(true);
+        return;
+      }
 
       if (inInput) return;
 
@@ -1376,7 +1509,14 @@ export function App() {
           apertureWorld,
           settings.osnap
             ? settings.osnapModes
-            : { endpoint: false, midpoint: false, center: false, quadrant: false, intersection: false },
+            : {
+                endpoint: false,
+                midpoint: false,
+                center: false,
+                quadrant: false,
+                intersection: false,
+                node: false,
+              },
           settings.snap,
           settings.gridSpacing,
         );
@@ -1570,9 +1710,10 @@ export function App() {
 
   // File operations
   const loadDrawing = useCallback(
-    (next: Drawing, note: string) => {
+    (next: Drawing, note: string, savedId: number | null = null) => {
       drawingRef.current = next;
       setDrawing(next);
+      setActiveSavedId(savedId);
       setUndoStack([]);
       setRedoStack([]);
       setSelection(new Set());
@@ -1583,20 +1724,327 @@ export function App() {
     [appendLog, setActiveCmd, setSelection, zoomToDrawing],
   );
 
+  const handleSignIn = useCallback(async () => {
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      appendLog(`Signed in as ${cred.user.email ?? 'Google User'}.`, 'command');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
+      appendLog(`Sign-in error: ${msg}`, 'error');
+    }
+  }, [appendLog]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      setActiveSavedId(null);
+      appendLog('Signed out.', 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not sign out.';
+      appendLog(`Sign-out error: ${msg}`, 'error');
+    }
+  }, [appendLog]);
+
+  const handleQuickSaveDrawing = useCallback(async () => {
+    if (!authUser) {
+      setShowSavedDrawings(true);
+      return;
+    }
+    setSavingCloud(true);
+    try {
+      const res = await saveDrawingToCloud(authUser, drawingRef.current, activeSavedId ?? undefined);
+      setActiveSavedId(res.drawing.id);
+      const next: Drawing = { ...drawingRef.current, name: res.drawing.name, dirty: false };
+      drawingRef.current = next;
+      setDrawing(next);
+      appendLog(
+        `Saved "${res.drawing.name}" (${res.layersSaved} layers, ${res.pointsSaved} 3D XYZ points, ${res.entitiesSaved} entities with line types).`,
+        'command',
+      );
+    } catch (err) {
+      appendLog(err instanceof Error ? err.message : 'Could not save drawing.', 'error');
+      setShowSavedDrawings(true);
+    } finally {
+      setSavingCloud(false);
+    }
+  }, [activeSavedId, appendLog, authUser]);
+
   const openDxfFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
         const parsed = parseDxf(text, file.name);
+        // If almost all layers are saved OFF in the DXF, turn them on so the drawing is visible
+        const onCount = parsed.layers.filter((l) => l.on).length;
+        if (parsed.layers.length > 1 && onCount <= 1) {
+          parsed.layers = parsed.layers.map((l) => ({ ...l, on: true }));
+        }
+        const zLayers = detectZTextLayers(parsed);
+        const zHint =
+          zLayers.length > 0
+            ? ` Detected Z text layers: ${zLayers.map((z) => `"${z.layer}" (${z.numericCount})`).join(', ')} — run ASSIGNZ to record Z values.`
+            : '';
         loadDrawing(
           parsed,
-          `Opened "${parsed.name}" (${parsed.entities.length} entities, ${parsed.layers.length} layers).`,
+          `Opened "${parsed.name}" (${parsed.entities.length} entities, ${parsed.layers.length} layers).${zHint}`,
         );
       } catch (err) {
         appendLog(`Failed to open "${file.name}": ${String(err)}`, 'error');
       }
     },
     [appendLog, loadDrawing],
+  );
+
+  const loadProjectSample = useCallback(async () => {
+    try {
+      const resp = await fetch('/data/project.dxf');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const text = await resp.text();
+      let parsed = parseDxf(text, 'project.dxf');
+      // Make survey layers visible for interactive inspection
+      parsed.layers = parsed.layers.map((l) => ({ ...l, on: true }));
+      if (parsed.layers.some((l) => l.name === 'terrain naturel')) {
+        parsed.currentLayer = 'terrain naturel';
+      }
+
+      // Record Z values onto points & vertices from numeric Z text layers (`z value TN` and `z value projet`)
+      const tnRes = assignZFromTextLayer(parsed, {
+        textLayer: 'z value TN',
+        targetLayer: 'terrain naturel',
+        maxRadius: 3.0,
+        includeGeometryVertices: true,
+      });
+      parsed = tnRes.drawing;
+
+      const projRes = assignZFromTextLayer(parsed, {
+        textLayer: 'z value projet',
+        targetLayer: 'projet',
+        maxRadius: 2.5,
+        includeGeometryVertices: true,
+        createPointsFromUnmatchedTexts: true,
+        createdPointLayer: 'projet',
+      });
+      parsed = projRes.drawing;
+
+      // Backfill any projet tie-in vertices that meet natural terrain (Z = 0) from `z value TN`
+      const projTnRes = assignZFromTextLayer(parsed, {
+        textLayer: 'z value TN',
+        targetLayer: 'projet',
+        maxRadius: 2.5,
+        includeGeometryVertices: true,
+        onlyIfMissing: true,
+      });
+      parsed = projTnRes.drawing;
+
+      // Also record Z for any points on layer 0 located inside the projet zone
+      const layer0Res = assignZFromTextLayer(parsed, {
+        textLayer: 'z value projet',
+        targetLayer: '0',
+        maxRadius: 2.5,
+        includeGeometryVertices: false,
+        onlyIfMissing: true,
+      });
+      parsed = { ...layer0Res.drawing, dirty: false };
+
+      const totalPts =
+        tnRes.pointsUpdated +
+        projRes.pointsUpdated +
+        projRes.pointsCreated +
+        projTnRes.pointsUpdated +
+        layer0Res.pointsUpdated;
+      const totalVerts = tnRes.verticesUpdated + projRes.verticesUpdated + projTnRes.verticesUpdated;
+      loadDrawing(
+        parsed,
+        `Loaded sample data/project.dxf (${parsed.entities.length} entities, ${parsed.layers.length} layers). Recorded Z from "z value TN" & "z value projet" onto ${totalPts} XYZ points (${projRes.pointsCreated} created on "projet") and ${totalVerts} vertices.`,
+      );
+    } catch (err) {
+      appendLog(`Could not load data/project.dxf: ${String(err)}`, 'error');
+    }
+  }, [appendLog, loadDrawing]);
+
+  // Load data/project.dxf as the initial sample once mounted
+  useEffect(() => {
+    void loadProjectSample();
+  }, [loadProjectSample]);
+
+  const handleGenerateDelaunay = useCallback(
+    async (options: DelaunayOptions, saveToCloud: boolean) => {
+      const current = drawingRef.current;
+      const res = buildDelaunayInDrawing(current, options);
+      if (res.triangles.length === 0) {
+        throw new Error(
+          `No Delaunay triangles could be formed from layer "${options.sourceLayer}" (${res.inputPointCount} points).`,
+        );
+      }
+
+      pushUndoSnapshot(current.entities);
+      drawingRef.current = res.drawing;
+      setDrawing(res.drawing);
+      setSelection(new Set());
+
+      const zRange =
+        res.minZ !== null && res.maxZ !== null
+          ? `, Z=${res.minZ.toFixed(2)}..${res.maxZ.toFixed(2)}`
+          : '';
+      const blSummary =
+        res.breaklines.length > 0
+          ? `, ${res.breaklines.length} break lines (${res.enforcedEdgeCount}/${res.constrainedEdgeCount} constrained edges)`
+          : '';
+      appendLog(
+        `DELAUNAY ("${res.sourceLayer}" → "${res.outputLayer}"): created ${res.triangles.length} 3D triangles from ${res.inputPointCount} XYZ points${blSummary} (2D area=${res.totalArea2d.toFixed(2)}, 3D area=${res.totalArea3d.toFixed(2)}${zRange}).`,
+        'command',
+      );
+
+      if (saveToCloud && authUser) {
+        const saved = await saveDelaunayToCloud(authUser, {
+          drawingId: activeSavedId,
+          drawingName: res.drawing.name,
+          sourceLayer: res.sourceLayer,
+          outputLayer: res.outputLayer,
+          triangles: res.triangles,
+        });
+        appendLog(
+          `Saved ${saved.savedCount} Delaunay triangles ("${saved.outputLayer}") to your account.`,
+          'command',
+        );
+
+        if (res.breaklines.length > 0 && res.breaklineOutputLayer) {
+          const savedBl = await saveBreaklinesToCloud(authUser, {
+            drawingId: activeSavedId,
+            drawingName: res.drawing.name,
+            sourceLayer: res.sourceLayer,
+            outputLayer: res.breaklineOutputLayer,
+            breaklines: res.breaklines,
+          });
+          appendLog(
+            `Saved ${savedBl.savedCount} 3D break lines (${savedBl.totalSegments} segments, "${savedBl.outputLayer}") to your account.`,
+            'command',
+          );
+        }
+      }
+    },
+    [activeSavedId, appendLog, authUser, pushUndoSnapshot, setSelection],
+  );
+
+  const handleGenerateBreaklines = useCallback(
+    async (
+      options: BreaklineOptions,
+      tinOptions: { outputLayer: string } | null,
+      saveToCloud: boolean,
+    ) => {
+      const current = drawingRef.current;
+
+      if (tinOptions) {
+        const res = buildDelaunayInDrawing(current, {
+          sourceLayer: options.sourceLayer,
+          outputLayer: tinOptions.outputLayer,
+          includeGeometryVertices: true,
+          includeBreaklines: true,
+          breaklineOutputLayer: options.outputLayer,
+          replaceExisting: options.replaceExisting,
+        });
+        if (res.breaklines.length === 0) {
+          throw new Error(
+            `No LINE or LWPOLYLINE break lines were found on layer "${options.sourceLayer}".`,
+          );
+        }
+
+        pushUndoSnapshot(current.entities);
+        drawingRef.current = res.drawing;
+        setDrawing(res.drawing);
+        setSelection(new Set());
+
+        const blOutLayer = res.breaklineOutputLayer ?? options.outputLayer ?? `BL_${res.sourceLayer}`;
+        appendLog(
+          `BREAKLINES + DELAUNAY ("${res.sourceLayer}" → "${blOutLayer}", "${res.outputLayer}"): created ${res.breaklines.length} 3D break lines (${res.enforcedEdgeCount}/${res.constrainedEdgeCount} edges constrained) and ${res.triangles.length} 3D triangles.`,
+          'command',
+        );
+
+        if (saveToCloud && authUser) {
+          const savedBl = await saveBreaklinesToCloud(authUser, {
+            drawingId: activeSavedId,
+            drawingName: res.drawing.name,
+            sourceLayer: res.sourceLayer,
+            outputLayer: blOutLayer,
+            breaklines: res.breaklines,
+          });
+          appendLog(
+            `Saved ${savedBl.savedCount} 3D break lines (${savedBl.totalSegments} segments, "${savedBl.outputLayer}") to your account.`,
+            'command',
+          );
+
+          if (res.triangles.length > 0) {
+            const savedTin = await saveDelaunayToCloud(authUser, {
+              drawingId: activeSavedId,
+              drawingName: res.drawing.name,
+              sourceLayer: res.sourceLayer,
+              outputLayer: res.outputLayer,
+              triangles: res.triangles,
+            });
+            appendLog(
+              `Saved ${savedTin.savedCount} constrained Delaunay triangles ("${savedTin.outputLayer}") to your account.`,
+              'command',
+            );
+          }
+        }
+        return;
+      }
+
+      const res = buildBreaklinesInDrawing(current, options);
+      if (res.breaklines.length === 0) {
+        throw new Error(
+          `No LINE or LWPOLYLINE break lines were found on layer "${options.sourceLayer}".`,
+        );
+      }
+
+      pushUndoSnapshot(current.entities);
+      drawingRef.current = res.drawing;
+      setDrawing(res.drawing);
+      setSelection(new Set());
+
+      const zRange =
+        res.minZ !== null && res.maxZ !== null
+          ? `, Z=${res.minZ.toFixed(2)}..${res.maxZ.toFixed(2)}`
+          : '';
+      appendLog(
+        `BREAKLINES ("${res.sourceLayer}" → "${res.outputLayer}"): created ${res.breaklines.length} 3D break lines (${res.totalSegments} segments, 3D len=${res.totalLength3d.toFixed(2)}${zRange}).`,
+        'command',
+      );
+
+      if (saveToCloud && authUser) {
+        const savedBl = await saveBreaklinesToCloud(authUser, {
+          drawingId: activeSavedId,
+          drawingName: res.drawing.name,
+          sourceLayer: res.sourceLayer,
+          outputLayer: res.outputLayer,
+          breaklines: res.breaklines,
+        });
+        appendLog(
+          `Saved ${savedBl.savedCount} 3D break lines (${savedBl.totalSegments} segments, "${savedBl.outputLayer}") to your account.`,
+          'command',
+        );
+      }
+    },
+    [activeSavedId, appendLog, authUser, pushUndoSnapshot, setSelection],
+  );
+
+  const handleApplyAssignZ = useCallback(
+    (options: AssignZOptions) => {
+      pushUndoSnapshot(drawingRef.current.entities);
+      const res = assignZFromTextLayer(drawingRef.current, options);
+      drawingRef.current = res.drawing;
+      setDrawing(res.drawing);
+      setSettings((s) => ({ ...s, showPointZLabels: true }));
+      const range =
+        res.minZ !== null && res.maxZ !== null
+          ? ` [Z: ${res.minZ.toFixed(2)}..${res.maxZ.toFixed(2)}]`
+          : '';
+      appendLog(
+        `ASSIGNZ ("${options.textLayer}" → "${options.targetLayer ?? '*'}"): updated ${res.pointsUpdated} points, ${res.verticesUpdated} vertices${res.pointsCreated > 0 ? `, created ${res.pointsCreated} points` : ''}${range}.`,
+        'command',
+      );
+    },
+    [appendLog, pushUndoSnapshot],
   );
 
   const handleSaveDxf = () => {
@@ -1699,11 +2147,17 @@ export function App() {
         showLeftPanel={showLeftPanel}
         showRightPanel={showRightPanel}
         onNewDrawing={() => loadDrawing(createBlankDrawing(), 'Created new blank drawing.')}
-        onLoadSample={(sample) =>
-          sample === 'bracket'
-            ? loadDrawing(createBracketSample(), 'Loaded sample: Mounting Bracket.dxf')
-            : loadDrawing(createFloorPlanSample(), 'Loaded sample: Floor Plan.dxf')
-        }
+        onOpenSavedDrawings={() => setShowSavedDrawings(true)}
+        onQuickSaveDrawing={() => void handleQuickSaveDrawing()}
+        onLoadSample={(sample) => {
+          if (sample === 'project') {
+            void loadProjectSample();
+          } else if (sample === 'bracket') {
+            loadDrawing(createBracketSample(), 'Loaded sample: Mounting Bracket.dxf');
+          } else {
+            loadDrawing(createFloorPlanSample(), 'Loaded sample: Floor Plan.dxf');
+          }
+        }}
         onOpenDxf={() => fileInputRef.current?.click()}
         onSaveDxf={handleSaveDxf}
         onExportSvg={handleExportSvg}
@@ -1716,6 +2170,10 @@ export function App() {
         onToggleLeftPanel={() => setShowLeftPanel((v) => !v)}
         onToggleRightPanel={() => setShowRightPanel((v) => !v)}
         onShowHelp={() => setShowHelp(true)}
+        user={authUser}
+        savingCloud={savingCloud}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={() => void handleSignOut()}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1797,6 +2255,72 @@ export function App() {
       />
 
       {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
+      {showAssignZ && (
+        <AssignZModal
+          drawing={drawing}
+          initialTab={assignZTab}
+          defaultInspectLayer={assignZInspectLayer}
+          onApply={handleApplyAssignZ}
+          onLogZEntries={(layerName: string, entries: LayerZTextEntry[]) => {
+            appendLog(`GETZ "${layerName}": ${entries.length} Z value(s).`, 'command');
+            for (const entry of entries.slice(0, 20)) {
+              appendLog(
+                `  #${entry.handle} (${entry.x.toFixed(3)}, ${entry.y.toFixed(3)}) Z=${entry.text} [${entry.sourceLayer}]`,
+                'info',
+              );
+            }
+            if (entries.length > 20) {
+              appendLog(`  … ${entries.length - 20} additional rows omitted from log (use Copy CSV).`, 'info');
+            }
+          }}
+          onClose={() => setShowAssignZ(false)}
+        />
+      )}
+      {showSavedDrawings && (
+        <SavedDrawingsModal
+          user={authUser}
+          drawing={drawing}
+          activeSavedId={activeSavedId}
+          onSignIn={handleSignIn}
+          onSaved={(savedId, name, summary) => {
+            setActiveSavedId(savedId);
+            const next: Drawing = { ...drawingRef.current, name, dirty: false };
+            drawingRef.current = next;
+            setDrawing(next);
+            appendLog(summary, 'command');
+          }}
+          onLoaded={(savedId, loadedDrawing) => {
+            loadDrawing(
+              loadedDrawing,
+              `Opened saved drawing "${loadedDrawing.name}" (${loadedDrawing.layers.length} layers, ${loadedDrawing.entities.length} entities).`,
+              savedId,
+            );
+          }}
+          onDeleted={(deletedId) => {
+            if (activeSavedId === deletedId) setActiveSavedId(null);
+            appendLog(`Deleted saved drawing #${deletedId}.`, 'info');
+          }}
+          onClose={() => setShowSavedDrawings(false)}
+        />
+      )}
+      {showDelaunay && (
+        <DelaunayModal
+          drawing={drawing}
+          user={authUser}
+          onSignIn={handleSignIn}
+          onGenerate={handleGenerateDelaunay}
+          onClose={() => setShowDelaunay(false)}
+        />
+      )}
+      {showBreaklines && (
+        <BreaklinesModal
+          drawing={drawing}
+          user={authUser}
+          onSignIn={handleSignIn}
+          onGenerate={handleGenerateBreaklines}
+          onClose={() => setShowBreaklines(false)}
+        />
+      )}
     </div>
   );
 }

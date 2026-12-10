@@ -160,6 +160,59 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   Geometry
                 </div>
 
+                {single.type === 'point' && (
+                  <>
+                    <NumInput
+                      label="Position X"
+                      value={single.position.x}
+                      onChange={(x) =>
+                        onPatchSelected((e) =>
+                          e.type === 'point' ? { ...e, position: { ...e.position, x } } : e,
+                        )
+                      }
+                    />
+                    <NumInput
+                      label="Position Y"
+                      value={single.position.y}
+                      onChange={(y) =>
+                        onPatchSelected((e) =>
+                          e.type === 'point' ? { ...e, position: { ...e.position, y } } : e,
+                        )
+                      }
+                    />
+                    <NumInput
+                      label="Elevation Z"
+                      value={single.position.z}
+                      onChange={(z) =>
+                        onPatchSelected((e) =>
+                          e.type === 'point' ? { ...e, position: { ...e.position, z } } : e,
+                        )
+                      }
+                    />
+                    {single.zSourceLayer && (
+                      <div className="mt-1.5 p-2 rounded bg-[#141c24] border border-[#244236] space-y-0.5 text-[10px]">
+                        <div className="text-[#86efac] font-semibold">Z Recorded from Text Layer</div>
+                        <div className="flex justify-between text-[#9fb0c3]">
+                          <span>Source Layer</span>
+                          <span className="font-mono text-white">{single.zSourceLayer}</span>
+                        </div>
+                        {single.zSourceText && (
+                          <div className="flex justify-between text-[#9fb0c3]">
+                            <span>Text Value</span>
+                            <span className="font-mono text-[#7dd3fc]">{single.zSourceText}</span>
+                          </div>
+                        )}
+                        {single.zSourceDistance !== undefined && (
+                          <div className="flex justify-between text-[#9fb0c3]">
+                            <span>Match Dist</span>
+                            <span className="font-mono">{single.zSourceDistance.toFixed(3)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+
                 {single.type === 'line' && (
                   <>
                     <NumInput
@@ -177,6 +230,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       }
                     />
                     <NumInput
+                      label="Start Z"
+                      value={single.p1.z ?? 0}
+                      onChange={(z) =>
+                        onPatchSelected((e) => (e.type === 'line' ? { ...e, p1: { ...e.p1, z } } : e))
+                      }
+                    />
+                    <NumInput
                       label="End X"
                       value={single.p2.x}
                       onChange={(x) =>
@@ -188,6 +248,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       value={single.p2.y}
                       onChange={(y) =>
                         onPatchSelected((e) => (e.type === 'line' ? { ...e, p2: { ...e.p2, y } } : e))
+                      }
+                    />
+                    <NumInput
+                      label="End Z"
+                      value={single.p2.z ?? 0}
+                      onChange={(z) =>
+                        onPatchSelected((e) => (e.type === 'line' ? { ...e, p2: { ...e.p2, z } } : e))
                       }
                     />
                     <div className="flex justify-between text-[11px] pt-1 text-[#93a4b8]">
@@ -216,6 +283,15 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       onChange={(y) =>
                         onPatchSelected((e) =>
                           e.type === 'circle' ? { ...e, center: { ...e.center, y } } : e,
+                        )
+                      }
+                    />
+                    <NumInput
+                      label="Center Z"
+                      value={single.center.z ?? 0}
+                      onChange={(z) =>
+                        onPatchSelected((e) =>
+                          e.type === 'circle' ? { ...e, center: { ...e.center, z } } : e,
                         )
                       }
                     />
@@ -262,6 +338,15 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       }
                     />
                     <NumInput
+                      label="Center Z"
+                      value={single.center.z ?? 0}
+                      onChange={(z) =>
+                        onPatchSelected((e) =>
+                          e.type === 'arc' ? { ...e, center: { ...e.center, z } } : e,
+                        )
+                      }
+                    />
+                    <NumInput
                       label="Radius"
                       value={single.radius}
                       onChange={(r) =>
@@ -291,6 +376,44 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                         }
                       />
                     </label>
+                    <div className="pt-1 space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                      <div className="text-[10px] text-[#6f8096] uppercase tracking-wider">
+                        Vertex Coordinates (X, Y, Z)
+                      </div>
+                      {single.vertices.map((v, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-1 text-[10px] font-mono bg-[#141920] border border-[#26303d] rounded px-1.5 py-0.5"
+                        >
+                          <span className="text-[#7c8ea4] truncate">
+                            #{idx + 1} {v.x.toFixed(2)},{v.y.toFixed(2)}
+                          </span>
+                          <label className="flex items-center gap-1 shrink-0">
+                            <span className="text-[#38bdf8]">Z</span>
+                            <input
+                              type="number"
+                              step="any"
+                              value={Number((v.z ?? 0).toFixed(3))}
+                              onChange={(ev) => {
+                                const z = Number.parseFloat(ev.target.value);
+                                if (!Number.isFinite(z)) return;
+                                onPatchSelected((e) =>
+                                  e.type === 'lwpolyline'
+                                    ? {
+                                        ...e,
+                                        vertices: e.vertices.map((vert, vi) =>
+                                          vi === idx ? { ...vert, z } : vert,
+                                        ),
+                                      }
+                                    : e,
+                                );
+                              }}
+                              className="w-16 bg-[#0e1217] border border-[#2f3a48] rounded px-1 py-0.5 text-right text-[#e2e8f0] outline-none focus:border-[#14a3c7]"
+                            />
+                          </label>
+                        </div>
+                      ))}
+                    </div>
                   </>
                 )}
 

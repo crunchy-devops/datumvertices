@@ -1,6 +1,7 @@
 import type { Vec2 } from './types';
 
 export type CommandId =
+  | 'POINT'
   | 'LINE'
   | 'PLINE'
   | 'CIRCLE'
@@ -26,6 +27,10 @@ export type CommandId =
   | 'DIST'
   | 'AREA'
   | 'LIST'
+  | 'ASSIGNZ'
+  | 'GETZ'
+  | 'DELAUNAY'
+  | 'BREAKLINES'
   | 'UNDO'
   | 'REDO'
   | 'SELECTALL'
@@ -40,6 +45,7 @@ export interface CommandDef {
 }
 
 export const COMMAND_CATALOG: CommandDef[] = [
+  { id: 'POINT', aliases: ['PO'], label: 'Point', category: 'draw', description: 'Create a 3D point (X,Y,Z)' },
   { id: 'LINE', aliases: ['L'], label: 'Line', category: 'draw', description: 'Create straight line segments' },
   { id: 'PLINE', aliases: ['PL'], label: 'Polyline', category: 'draw', description: 'Create a 2D polyline' },
   { id: 'CIRCLE', aliases: ['C'], label: 'Circle', category: 'draw', description: 'Create a circle by center and radius/diameter' },
@@ -65,6 +71,10 @@ export const COMMAND_CATALOG: CommandDef[] = [
   { id: 'DIST', aliases: ['DI'], label: 'Distance', category: 'inquiry', description: 'Measure distance and angle between two points' },
   { id: 'AREA', aliases: ['AA'], label: 'Area', category: 'inquiry', description: 'Measure area of a polygon or selected closed shape' },
   { id: 'LIST', aliases: ['LI'], label: 'List', category: 'inquiry', description: 'List geometric properties of selected objects' },
+  { id: 'ASSIGNZ', aliases: ['ZFROMTEXT', 'ELEVZ'], label: 'Z from Text', category: 'inquiry', description: 'Record Z elevations onto points from a text layer' },
+  { id: 'GETZ', aliases: ['ZTEXT', 'LISTZ'], label: 'Get Z Text', category: 'inquiry', description: 'Inspect and export Z text values from a layer' },
+  { id: 'DELAUNAY', aliases: ['TIN', 'MESH', 'TRIANGULATE'], label: 'Delaunay', category: 'draw', description: 'Create 3D Delaunay triangles from XYZ points on a layer' },
+  { id: 'BREAKLINES', aliases: ['BL', 'BREAKLINE'], label: 'Break Lines', category: 'draw', description: 'Create 3D model break lines from lines and polylines on a layer' },
   { id: 'UNDO', aliases: ['U'], label: 'Undo', category: 'modify', description: 'Undo last operation' },
   { id: 'REDO', aliases: [], label: 'Redo', category: 'modify', description: 'Redo last undone operation' },
   { id: 'SELECTALL', aliases: ['AI_SELALL'], label: 'Select All', category: 'modify', description: 'Select all visible entities' },
@@ -128,8 +138,14 @@ export function parseCoordinate(token: string, base: Vec2 | null): Vec2 | null {
     if (parts.length >= 2) {
       const x = Number.parseFloat(parts[0]);
       const y = Number.parseFloat(parts[1]);
+      const z = parts.length >= 3 ? Number.parseFloat(parts[2]) : undefined;
       if (Number.isFinite(x) && Number.isFinite(y)) {
-        return { x: origin.x + x, y: origin.y + y };
+        const baseZ = isRel && base?.z !== undefined ? base.z : 0;
+        return {
+          x: origin.x + x,
+          y: origin.y + y,
+          z: z !== undefined && Number.isFinite(z) ? baseZ + z : undefined,
+        };
       }
     }
     return null;
@@ -160,6 +176,8 @@ export function getCommandPrompt(cmd: ActiveCommand | null): CommandPromptInfo {
   }
 
   switch (cmd.id) {
+    case 'POINT':
+      return { text: 'POINT Specify point (X,Y or X,Y,Z):', keywords: [] };
     case 'LINE':
       if (cmd.points.length === 0) {
         return { text: 'LINE Specify first point:', keywords: [] };

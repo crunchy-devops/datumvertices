@@ -361,6 +361,50 @@ export function drawEntity(
   }
 
   switch (e.type) {
+    case 'point': {
+      const sp = worldToScreen(e.position, vp, width, height);
+      const r = 4;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(sp.x - r - 1.5, sp.y);
+      ctx.lineTo(sp.x + r + 1.5, sp.y);
+      ctx.moveTo(sp.x, sp.y - r - 1.5);
+      ctx.lineTo(sp.x, sp.y + r + 1.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, r * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (
+        !overrideStyle &&
+        settings.showPointZLabels &&
+        (e.position.z !== 0 || e.zSourceLayer !== undefined)
+      ) {
+        const zText = `Z:${e.position.z.toFixed(2)}`;
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const tw = ctx.measureText(zText).width;
+        const bx = sp.x + 7;
+        const by = sp.y - 13;
+        ctx.fillStyle = settings.darkCanvas
+          ? 'rgba(14, 24, 34, 0.86)'
+          : 'rgba(241, 245, 249, 0.92)';
+        ctx.fillRect(bx, by, tw + 6, 13);
+        ctx.strokeStyle = e.zSourceLayer ? '#22c55e' : '#38bdf8';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(bx, by, tw + 6, 13);
+        ctx.fillStyle = e.zSourceLayer
+          ? settings.darkCanvas
+            ? '#86efac'
+            : '#15803d'
+          : settings.darkCanvas
+            ? '#7dd3fc'
+            : '#0369a1';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(zText, bx + 3, by + 6.5);
+      }
+      break;
+    }
     case 'line': {
       const s1 = worldToScreen(e.p1, vp, width, height);
       const s2 = worldToScreen(e.p2, vp, width, height);
@@ -710,6 +754,13 @@ function drawSnapMarker(
     ctx.moveTo(s.x + r, s.y - r);
     ctx.lineTo(s.x - r, s.y + r);
     ctx.stroke();
+  } else if (snap.kind === 'node') {
+    ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+    ctx.moveTo(s.x - r, s.y - r);
+    ctx.lineTo(s.x + r, s.y + r);
+    ctx.moveTo(s.x + r, s.y - r);
+    ctx.lineTo(s.x - r, s.y + r);
+    ctx.stroke();
   } else {
     ctx.arc(s.x, s.y, 3, 0, Math.PI * 2);
     ctx.stroke();
@@ -778,9 +829,10 @@ export function renderCadCanvas(ctx: CanvasRenderingContext2D, state: RenderStat
     circle: 1,
     arc: 1,
     ellipse: 1,
-    dimension: 2,
-    text: 3,
-    mtext: 3,
+    point: 2,
+    dimension: 3,
+    text: 4,
+    mtext: 4,
   };
   const sorted = [...drawing.entities].sort((a, b) => order[a.type] - order[b.type]);
 
@@ -795,6 +847,30 @@ export function renderCadCanvas(ctx: CanvasRenderingContext2D, state: RenderStat
         dashed: true,
         alpha: 0.95,
       });
+
+      if (settings.showPointZLabels && (e.type === 'line' || e.type === 'lwpolyline')) {
+        const verts: Vec2[] = e.type === 'line' ? [e.p1, e.p2] : e.vertices;
+        ctx.save();
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        for (const v of verts) {
+          if (v.z === undefined || v.z === 0) continue;
+          const sp = worldToScreen(v, viewport, width, height);
+          const zText = `Z:${v.z.toFixed(2)}`;
+          const tw = ctx.measureText(zText).width;
+          const bx = sp.x + 7;
+          const by = sp.y - 13;
+          ctx.fillStyle = 'rgba(14, 24, 34, 0.9)';
+          ctx.fillRect(bx, by, tw + 6, 13);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(bx, by, tw + 6, 13);
+          ctx.fillStyle = '#7dd3fc';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
+          ctx.fillText(zText, bx + 3, by + 6.5);
+        }
+        ctx.restore();
+      }
     } else if (hoveredId === e.id && !state.activeCommand) {
       drawEntity(ctx, e, layer, drawing, viewport, width, height, settings, {
         color: settings.darkCanvas ? '#ffffff' : '#0284c7',

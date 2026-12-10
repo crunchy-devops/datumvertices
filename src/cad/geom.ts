@@ -127,6 +127,9 @@ export function entityBounds(e: Entity): Bounds {
   };
 
   switch (e.type) {
+    case 'point':
+      include(e.position.x, e.position.y);
+      break;
     case 'line':
       include(e.p1.x, e.p1.y);
       include(e.p2.x, e.p2.y);
@@ -204,6 +207,44 @@ export function drawingBounds(entities: Entity[]): Bounds | null {
   return { minX, minY, maxX, maxY };
 }
 
+/**
+ * Outlier-resistant bounds for Zoom Extents so 1-2 distant stray DXF entities
+ * don't shrink the main site drawing to a tiny corner dot.
+ */
+export function robustDrawingBounds(entities: Entity[]): Bounds | null {
+  const full = drawingBounds(entities);
+  if (!full || entities.length < 12) return full;
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const e of entities) {
+    const b = entityBounds(e);
+    xs.push((b.minX + b.maxX) * 0.5);
+    ys.push((b.minY + b.maxY) * 0.5);
+  }
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+
+  const q = (arr: number[], p: number) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(arr.length * p)))];
+  const xLo = q(xs, 0.04);
+  const xHi = q(xs, 0.96);
+  const yLo = q(ys, 0.04);
+  const yHi = q(ys, 0.96);
+  const coreSpan = Math.max(1e-3, Math.hypot(xHi - xLo, yHi - yLo));
+  const fullSpan = Math.hypot(full.maxX - full.minX, full.maxY - full.minY);
+
+  if (fullSpan <= coreSpan * 3.5) return full;
+
+  const pad = coreSpan * 0.6;
+  const inliers = entities.filter((e) => {
+    const b = entityBounds(e);
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cy = (b.minY + b.maxY) * 0.5;
+    return cx >= xLo - pad && cx <= xHi + pad && cy >= yLo - pad && cy <= yHi + pad;
+  });
+  return inliers.length > 0 ? drawingBounds(inliers) : full;
+}
+
 export function fitViewportToBounds(bounds: Bounds | null, width: number, height: number): Viewport {
   if (!bounds) {
     return { centerX: 5, centerY: 3.5, scale: 60 };
@@ -247,6 +288,8 @@ function pointInPolygon(pt: Vec2, poly: Vec2[]): boolean {
 
 export function distanceToEntity(p: Vec2, e: Entity): number {
   switch (e.type) {
+    case 'point':
+      return dist(p, e.position);
     case 'line':
       return pointToSegmentDist(p, e.p1, e.p2);
     case 'lwpolyline': {
@@ -351,6 +394,7 @@ export function findSnap(
     center: boolean;
     quadrant: boolean;
     intersection: boolean;
+    node?: boolean;
   },
   gridSnap: boolean,
   gridSpacing: number,
@@ -381,13 +425,30 @@ export function findSnap(
     }
 
     switch (e.type) {
+      case 'point':
+        if (modes.node !== false) {
+          const zSuffix = e.position.z !== 0 ? ` (Z=${e.position.z.toFixed(2)})` : '';
+          consider(e.position, 'node', `Node${zSuffix}`, 0);
+        }
+        break;
       case 'line':
         if (modes.endpoint) {
-          consider(e.p1, 'endpoint', 'Endpoint', 1);
-          consider(e.p2, 'endpoint', 'Endpoint', 1);
+          const z1 = e.p1.z !== undefined && e.p1.z !== 0 ? ` (Z=${e.p1.z.toFixed(2)})` : '';
+          const z2 = e.p2.z !== undefined && e.p2.z !== 0 ? ` (Z=${e.p2.z.toFixed(2)})` : '';
+          consider(e.p1, 'endpoint', `Endpoint${z1}`, 1);
+          consider(e.p2, 'endpoint', `Endpoint${z2}`, 1);
         }
         if (modes.midpoint) {
-          consider({ x: (e.p1.x + e.p2.x) * 0.5, y: (e.p1.y + e.p2.y) * 0.5 }, 'midpoint', 'Midpoint', 2);
+          const zm =
+            e.p1.z !== undefined && e.p2.z !== undefined && (e.p1.z !== 0 || e.p2.z !== 0)
+              ? (e.p1.z + e.p2.z) * 0.5
+              : undefined;
+          consider(
+            { x: (e.p1.x + e.p2.x) * 0.5, y: (e.p1.y + e.p2.y) * 0.5, z: zm },
+            'midpoint',
+            zm !== undefined ? `Midpoint (Z=${zm.toFixed(2)})` : 'Midpoint',
+            2,
+          );
         }
         if (modes.intersection) {
           nearbySegments.push([e.p1, e.p2]);
@@ -397,7 +458,11 @@ export function findSnap(
         const n = e.vertices.length;
         const segs = e.closed ? n : n - 1;
         for (let i = 0; i < n; i++) {
-          if (modes.endpoint) consider(e.vertices[i], 'endpoint', 'Endpoint', 1);
+          const v = e.vertices[i];
+          if (modes.endpoint) {
+            const zv = v.z !== undefined && v.z !== 0 ? ` (Z=${v.z.toFixed(2)})` : '';
+            consider(v, 'endpoint', `Endpoint${zv}`, 1);
+          }
         }
         for (let i = 0; i < segs; i++) {
           const a = e.vertices[i];
@@ -507,6 +572,8 @@ export function applyConstraints(
 
 export function getEntityGrips(e: Entity): GripPoint[] {
   switch (e.type) {
+    case 'point':
+      return [{ entityId: e.id, gripIndex: 0, point: e.position, kind: 'vertex' }];
     case 'line':
       return [
         { entityId: e.id, gripIndex: 0, point: e.p1, kind: 'vertex' },
@@ -585,9 +652,14 @@ export function getEntityGrips(e: Entity): GripPoint[] {
 
 export function moveEntityGrip(e: Entity, gripIndex: number, target: Vec2): Entity {
   switch (e.type) {
+    case 'point':
+      return {
+        ...e,
+        position: { x: target.x, y: target.y, z: target.z ?? e.position.z },
+      };
     case 'line':
-      if (gripIndex === 0) return { ...e, p1: target };
-      if (gripIndex === 2) return { ...e, p2: target };
+      if (gripIndex === 0) return { ...e, p1: { ...target, z: target.z ?? e.p1.z } };
+      if (gripIndex === 2) return { ...e, p2: { ...target, z: target.z ?? e.p2.z } };
       if (gripIndex === 1) {
         const mid = { x: (e.p1.x + e.p2.x) * 0.5, y: (e.p1.y + e.p2.y) * 0.5 };
         const dx = target.x - mid.x;
@@ -651,8 +723,10 @@ export function moveEntityGrip(e: Entity, gripIndex: number, target: Vec2): Enti
 }
 
 export function translateEntity(e: Entity, dx: number, dy: number): Entity {
-  const mv = (p: Vec2): Vec2 => ({ x: p.x + dx, y: p.y + dy });
+  const mv = (p: Vec2): Vec2 => ({ ...p, x: p.x + dx, y: p.y + dy });
   switch (e.type) {
+    case 'point':
+      return { ...e, position: { ...e.position, x: e.position.x + dx, y: e.position.y + dy } };
     case 'line':
       return { ...e, p1: mv(e.p1), p2: mv(e.p2) };
     case 'lwpolyline':
@@ -666,7 +740,11 @@ export function translateEntity(e: Entity, dx: number, dy: number): Entity {
     case 'ellipse':
       return { ...e, center: mv(e.center) };
     case 'text':
-      return { ...e, insert: mv(e.insert) };
+      return {
+        ...e,
+        insert: mv(e.insert),
+        alignPt: e.alignPt ? mv(e.alignPt) : undefined,
+      };
     case 'mtext':
       return { ...e, insert: mv(e.insert) };
     case 'dimension':
@@ -680,6 +758,7 @@ export function rotatePoint(p: Vec2, base: Vec2, rad: number): Vec2 {
   const dx = p.x - base.x;
   const dy = p.y - base.y;
   return {
+    ...p,
     x: base.x + dx * cos - dy * sin,
     y: base.y + dx * sin + dy * cos,
   };
@@ -688,6 +767,10 @@ export function rotatePoint(p: Vec2, base: Vec2, rad: number): Vec2 {
 export function rotateEntity(e: Entity, base: Vec2, rad: number): Entity {
   const rot = (p: Vec2) => rotatePoint(p, base, rad);
   switch (e.type) {
+    case 'point': {
+      const rp = rot(e.position);
+      return { ...e, position: { x: rp.x, y: rp.y, z: e.position.z } };
+    }
     case 'line':
       return { ...e, p1: rot(e.p1), p2: rot(e.p2) };
     case 'lwpolyline':
@@ -731,10 +814,15 @@ export function rotateEntity(e: Entity, base: Vec2, rad: number): Entity {
 export function scaleEntity(e: Entity, base: Vec2, factor: number): Entity {
   const f = Math.max(1e-5, Math.abs(factor));
   const sc = (p: Vec2): Vec2 => ({
+    ...p,
     x: base.x + (p.x - base.x) * f,
     y: base.y + (p.y - base.y) * f,
   });
   switch (e.type) {
+    case 'point': {
+      const sp = sc(e.position);
+      return { ...e, position: { x: sp.x, y: sp.y, z: e.position.z } };
+    }
     case 'line':
       return { ...e, p1: sc(e.p1), p2: sc(e.p2) };
     case 'lwpolyline':
@@ -777,13 +865,17 @@ export function mirrorPoint(p: Vec2, a: Vec2, b: Vec2): Vec2 {
   const t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
   const projX = a.x + t * dx;
   const projY = a.y + t * dy;
-  return { x: 2 * projX - p.x, y: 2 * projY - p.y };
+  return { ...p, x: 2 * projX - p.x, y: 2 * projY - p.y };
 }
 
 export function mirrorEntity(e: Entity, a: Vec2, b: Vec2): Entity {
   const mp = (p: Vec2) => mirrorPoint(p, a, b);
   const axisAngle = Math.atan2(b.y - a.y, b.x - a.x);
   switch (e.type) {
+    case 'point': {
+      const p = mp(e.position);
+      return { ...e, position: { x: p.x, y: p.y, z: e.position.z } };
+    }
     case 'line':
       return { ...e, p1: mp(e.p1), p2: mp(e.p2) };
     case 'lwpolyline':

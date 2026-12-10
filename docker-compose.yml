@@ -1,0 +1,43 @@
+services:
+  postgis:
+    image: postgis/postgis:latest
+    container_name: cadcraft-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SQL_DB_NAME:-cadcraft}
+      POSTGRES_USER: ${SQL_ADMIN_USER:?Set SQL_ADMIN_USER in .env}
+      POSTGRES_PASSWORD: ${SQL_ADMIN_PASSWORD:?Set SQL_ADMIN_PASSWORD in .env}
+    ports:
+      - "${SQL_PORT:-5432}:5432"
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./docker/init-postgis.sql:/docker-entrypoint-initdb.d/01-init-postgis.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cadcraft-app
+    restart: unless-stopped
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      SQL_HOST: postgis
+      SQL_PORT: 5432
+      SQL_DB_NAME: ${SQL_DB_NAME:-cadcraft}
+      SQL_USER: ${SQL_USER:-${SQL_ADMIN_USER}}
+      SQL_PASSWORD: ${SQL_PASSWORD:-${SQL_ADMIN_PASSWORD}}
+      SQL_ADMIN_USER: ${SQL_ADMIN_USER}
+      SQL_ADMIN_PASSWORD: ${SQL_ADMIN_PASSWORD}
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgis_data:

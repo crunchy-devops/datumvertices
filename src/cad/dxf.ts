@@ -135,36 +135,44 @@ export function parseDxf(text: string, fileName: string): Drawing {
       const linetype: LinetypeName = ltRaw ? normalizeLinetype(ltRaw) : 'ByLayer';
       const common = { id: `e_${handle}`, handle, layer, color, linetype, lineweight: -1 };
 
-      if (kind === 'LINE') {
+      if (kind === 'POINT' || kind === 'TCPOINTENTITY') {
+        entities.push({
+          ...common,
+          type: 'point',
+          position: { x: num(10), y: num(20), z: num(30, 0) },
+          markerSize: num(40, 0.25),
+        });
+      } else if (kind === 'LINE') {
         entities.push({
           ...common,
           type: 'line',
-          p1: { x: num(10), y: num(20) },
-          p2: { x: num(11), y: num(21) },
+          p1: { x: num(10), y: num(20), z: num(30, 0) },
+          p2: { x: num(11), y: num(21), z: num(31, 0) },
         });
       } else if (kind === 'CIRCLE') {
         entities.push({
           ...common,
           type: 'circle',
-          center: { x: num(10), y: num(20) },
+          center: { x: num(10), y: num(20), z: num(30, 0) },
           radius: Math.max(1e-4, num(40, 1)),
         });
       } else if (kind === 'ARC') {
         entities.push({
           ...common,
           type: 'arc',
-          center: { x: num(10), y: num(20) },
+          center: { x: num(10), y: num(20), z: num(30, 0) },
           radius: Math.max(1e-4, num(40, 1)),
           startAngle: (num(50) * Math.PI) / 180,
           endAngle: (num(51, 90) * Math.PI) / 180,
         });
       } else if (kind === 'LWPOLYLINE') {
+        const elev = num(38, 0);
         const vertices: PolyVertex[] = [];
         let cur: PolyVertex | null = null;
         for (const p of g) {
           if (p.code === 10) {
             if (cur) vertices.push(cur);
-            cur = { x: Number.parseFloat(p.value) || 0, y: 0 };
+            cur = { x: Number.parseFloat(p.value) || 0, y: 0, z: elev };
           } else if (p.code === 20 && cur) {
             cur.y = Number.parseFloat(p.value) || 0;
           } else if (p.code === 42 && cur) {
@@ -179,6 +187,7 @@ export function parseDxf(text: string, fileName: string): Drawing {
       } else if (kind === 'ELLIPSE') {
         const cx = num(10);
         const cy = num(20);
+        const cz = num(30, 0);
         const mx = num(11, 1);
         const my = num(21, 0);
         const rx = Math.max(1e-4, Math.hypot(mx, my));
@@ -186,16 +195,18 @@ export function parseDxf(text: string, fileName: string): Drawing {
         entities.push({
           ...common,
           type: 'ellipse',
-          center: { x: cx, y: cy },
+          center: { x: cx, y: cy, z: cz },
           rx,
           ry: rx * ratio,
           rotation: Math.atan2(my, mx),
         });
       } else if (kind === 'TEXT') {
+        const hasAlign = g.some((p) => p.code === 11) && g.some((p) => p.code === 21);
         entities.push({
           ...common,
           type: 'text',
-          insert: { x: num(10), y: num(20) },
+          insert: { x: num(10), y: num(20), z: num(30, 0) },
+          alignPt: hasAlign ? { x: num(11), y: num(21), z: num(31, 0) } : undefined,
           height: Math.max(0.05, num(40, 0.25)),
           value: str(1, ''),
           rotation: (num(50) * Math.PI) / 180,
@@ -205,7 +216,7 @@ export function parseDxf(text: string, fileName: string): Drawing {
         entities.push({
           ...common,
           type: 'mtext',
-          insert: { x: num(10), y: num(20) },
+          insert: { x: num(10), y: num(20), z: num(30, 0) },
           height: Math.max(0.05, num(40, 0.25)),
           width: Math.max(1, num(41, 4)),
           contents: textParts.join(''),
@@ -279,19 +290,29 @@ export function serializeDxf(drawing: Drawing): string {
     };
 
     switch (e.type) {
+      case 'point':
+        push(0, 'POINT');
+        writeCommon();
+        push(10, e.position.x);
+        push(20, e.position.y);
+        push(30, e.position.z);
+        break;
       case 'line':
         push(0, 'LINE');
         writeCommon();
         push(10, e.p1.x);
         push(20, e.p1.y);
+        push(30, e.p1.z ?? 0);
         push(11, e.p2.x);
         push(21, e.p2.y);
+        push(31, e.p2.z ?? 0);
         break;
       case 'circle':
         push(0, 'CIRCLE');
         writeCommon();
         push(10, e.center.x);
         push(20, e.center.y);
+        push(30, e.center.z ?? 0);
         push(40, e.radius);
         break;
       case 'arc':
@@ -299,6 +320,7 @@ export function serializeDxf(drawing: Drawing): string {
         writeCommon();
         push(10, e.center.x);
         push(20, e.center.y);
+        push(30, e.center.z ?? 0);
         push(40, e.radius);
         push(50, (e.startAngle * 180) / Math.PI);
         push(51, (e.endAngle * 180) / Math.PI);
@@ -308,6 +330,9 @@ export function serializeDxf(drawing: Drawing): string {
         writeCommon();
         push(90, e.vertices.length);
         push(70, e.closed ? 1 : 0);
+        if (e.vertices[0]?.z !== undefined && e.vertices[0].z !== 0) {
+          push(38, e.vertices[0].z);
+        }
         for (const v of e.vertices) {
           push(10, v.x);
           push(20, v.y);
@@ -319,6 +344,7 @@ export function serializeDxf(drawing: Drawing): string {
         writeCommon();
         push(10, e.center.x);
         push(20, e.center.y);
+        push(30, e.center.z ?? 0);
         push(11, Math.cos(e.rotation) * e.rx);
         push(21, Math.sin(e.rotation) * e.rx);
         push(40, e.ry / Math.max(1e-6, e.rx));
@@ -330,6 +356,7 @@ export function serializeDxf(drawing: Drawing): string {
         writeCommon();
         push(10, e.insert.x);
         push(20, e.insert.y);
+        push(30, e.insert.z ?? 0);
         push(40, e.height);
         push(50, (e.rotation * 180) / Math.PI);
         push(1, e.value);
@@ -339,6 +366,7 @@ export function serializeDxf(drawing: Drawing): string {
         writeCommon();
         push(10, e.insert.x);
         push(20, e.insert.y);
+        push(30, e.insert.z ?? 0);
         push(40, e.height);
         push(41, e.width);
         push(1, e.contents);
@@ -388,7 +416,10 @@ export function exportDrawingToSvg(drawing: Drawing, darkBg: boolean): string {
     if (layer && (!layer.on || layer.frozen)) continue;
     const stroke = resolveColorHex(e.color, layer?.color ?? indexColor(7), darkBg);
 
-    if (e.type === 'line') {
+    if (e.type === 'point') {
+      const r = sw * 2.5;
+      els.push(`<circle cx="${e.position.x}" cy="${fy(e.position.y)}" r="${r}" fill="none" stroke="${stroke}" stroke-width="${sw}" />`);
+    } else if (e.type === 'line') {
       els.push(`<line x1="${e.p1.x}" y1="${fy(e.p1.y)}" x2="${e.p2.x}" y2="${fy(e.p2.y)}" stroke="${stroke}" stroke-width="${sw}" />`);
     } else if (e.type === 'circle') {
       els.push(`<circle cx="${e.center.x}" cy="${fy(e.center.y)}" r="${e.radius}" fill="none" stroke="${stroke}" stroke-width="${sw}" />`);

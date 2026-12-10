@@ -3,11 +3,19 @@ import type { CadColor } from './color';
 export interface Vec2 {
   x: number;
   y: number;
+  z?: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface PolyVertex {
   x: number;
   y: number;
+  z?: number;
   /** tan(includedAngle / 4); 0 or undefined = straight segment */
   bulge?: number;
 }
@@ -33,6 +41,18 @@ export interface EntityCommon {
   linetype: LinetypeName;
   /** -1 = ByLayer, else 1/100 mm */
   lineweight: number;
+}
+
+export interface PointEntity extends EntityCommon {
+  type: 'point';
+  position: Vec3;
+  markerSize?: number;
+  /** Layer containing the numeric text from which Z was recorded */
+  zSourceLayer?: string;
+  /** Raw text string parsed for the recorded Z value */
+  zSourceText?: string;
+  /** 2D distance between point and matched Z text anchor */
+  zSourceDistance?: number;
 }
 
 export interface LineEntity extends EntityCommon {
@@ -75,6 +95,8 @@ export interface EllipseEntity extends EntityCommon {
 export interface TextEntity extends EntityCommon {
   type: 'text';
   insert: Vec2;
+  /** Optional DXF alignment point (group 11/21/31) */
+  alignPt?: Vec2;
   height: number;
   value: string;
   rotation: number;
@@ -111,6 +133,7 @@ export interface HatchEntity extends EntityCommon {
 }
 
 export type Entity =
+  | PointEntity
   | LineEntity
   | PolylineEntity
   | CircleEntity
@@ -150,7 +173,7 @@ export interface Viewport {
   scale: number;
 }
 
-export type SnapKind = 'endpoint' | 'midpoint' | 'center' | 'quadrant' | 'intersection' | 'grid';
+export type SnapKind = 'endpoint' | 'midpoint' | 'center' | 'quadrant' | 'intersection' | 'node' | 'grid';
 
 export interface SnapResult {
   point: Vec2;
@@ -172,10 +195,12 @@ export interface DraftingSettings {
     center: boolean;
     quadrant: boolean;
     intersection: boolean;
+    node: boolean;
   };
   lineweightDisplay: boolean;
   darkCanvas: boolean;
   showSystemCursor: boolean;
+  showPointZLabels: boolean;
 }
 
 export interface GripPoint {

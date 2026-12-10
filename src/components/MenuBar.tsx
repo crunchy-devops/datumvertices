@@ -4,11 +4,14 @@ import {
   FilePlus,
   FolderOpen,
   HelpCircle,
+  LogIn,
+  LogOut,
   Maximize2,
   Redo2,
   Save,
   Undo2,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { CommandId } from '../cad/commands';
 
 interface MenuBarProps {
@@ -20,7 +23,9 @@ interface MenuBarProps {
   showLeftPanel: boolean;
   showRightPanel: boolean;
   onNewDrawing: () => void;
-  onLoadSample: (sample: 'bracket' | 'floor_plan') => void;
+  onOpenSavedDrawings: () => void;
+  onQuickSaveDrawing: () => void;
+  onLoadSample: (sample: 'project' | 'bracket' | 'floor_plan') => void;
   onOpenDxf: () => void;
   onSaveDxf: () => void;
   onExportSvg: () => void;
@@ -33,6 +38,10 @@ interface MenuBarProps {
   onToggleLeftPanel: () => void;
   onToggleRightPanel: () => void;
   onShowHelp: () => void;
+  user: User | null;
+  savingCloud: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 type MenuKey = 'file' | 'edit' | 'view' | 'draw' | 'modify' | 'annotate' | 'help';
@@ -46,6 +55,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   showLeftPanel,
   showRightPanel,
   onNewDrawing,
+  onOpenSavedDrawings,
+  onQuickSaveDrawing,
   onLoadSample,
   onOpenDxf,
   onSaveDxf,
@@ -59,6 +70,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   onToggleLeftPanel,
   onToggleRightPanel,
   onShowHelp,
+  user,
+  savingCloud,
+  onSignIn,
+  onSignOut,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -91,12 +106,15 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       label: 'File',
       items: [
         { label: 'New Blank Drawing', shortcut: 'Ctrl+N', action: onNewDrawing },
-        { label: 'Open DXF…', shortcut: 'Ctrl+O', action: onOpenDxf },
+        { label: 'Save Drawing', shortcut: 'Ctrl+S', action: onQuickSaveDrawing },
+        { label: 'Saved Drawings…', action: onOpenSavedDrawings },
         { divider: true },
+        { label: 'Open DXF…', shortcut: 'Ctrl+O', action: onOpenDxf },
+        { label: 'Sample: Project Survey (data/project.dxf)', action: () => onLoadSample('project') },
         { label: 'Sample: Mounting Bracket', action: () => onLoadSample('bracket') },
         { label: 'Sample: Floor Plan', action: () => onLoadSample('floor_plan') },
         { divider: true },
-        { label: 'Save as DXF…', shortcut: 'Ctrl+S', action: onSaveDxf },
+        { label: 'Download as DXF…', action: onSaveDxf },
         { label: 'Export SVG…', action: onExportSvg },
         { label: 'Export PNG…', action: onExportPng },
       ],
@@ -136,6 +154,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       key: 'draw',
       label: 'Draw',
       items: [
+        { label: 'Point (3D)', shortcut: 'PO', action: () => onCommand('POINT') },
         { label: 'Line', shortcut: 'L', action: () => onCommand('LINE') },
         { label: 'Polyline', shortcut: 'PL', action: () => onCommand('PLINE') },
         { label: 'Circle', shortcut: 'C', action: () => onCommand('CIRCLE') },
@@ -173,6 +192,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { label: 'Measure Distance', shortcut: 'DI', action: () => onCommand('DIST') },
         { label: 'Measure Area', shortcut: 'AA', action: () => onCommand('AREA') },
         { label: 'List Properties', shortcut: 'LI', action: () => onCommand('LIST') },
+        { divider: true },
+        { label: 'Record Z from Text Layer…', shortcut: 'ASSIGNZ', action: () => onCommand('ASSIGNZ') },
+        { label: 'Get Z Text from Layer…', shortcut: 'GETZ', action: () => onCommand('GETZ') },
+        { divider: true },
+        { label: 'Modelisation: Delaunay Triangles…', shortcut: 'DELAUNAY', action: () => onCommand('DELAUNAY') },
+        { label: 'Modelisation: Break Lines…', shortcut: 'BL', action: () => onCommand('BREAKLINES') },
       ],
     },
     {
@@ -310,26 +335,59 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         </div>
       </div>
 
-      {/* Center / Right document indicator & samples */}
-      <div className="flex items-center gap-2">
+      {/* Center / Right document indicator, save & account */}
+      <div className="flex items-center gap-1.5">
         <div className="hidden sm:flex items-center bg-[#212830] border border-[#303a47] rounded px-2.5 py-0.5 text-[11px] text-[#e2e8f0]">
           <span className="font-mono">{drawingName}</span>
           {dirty && <span className="ml-1.5 text-[#38bdf8] font-bold">•</span>}
         </div>
         <button
           type="button"
-          onClick={() => onLoadSample('bracket')}
-          className="hidden lg:inline-flex px-2 py-0.5 rounded bg-[#232b36] hover:bg-[#2d3847] text-[#a9b6c5] hover:text-white text-[11px] border border-[#313b49]"
+          onClick={onQuickSaveDrawing}
+          disabled={savingCloud}
+          title="Save all layers, XYZ points & line types (Ctrl+S)"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0e5a72] hover:bg-[#14a3c7] text-white text-[11px] border border-[#14a3c7] disabled:opacity-50"
         >
-          Bracket
+          <Save className="w-3 h-3" />
+          <span>{savingCloud ? 'Saving…' : 'Save'}</span>
         </button>
         <button
           type="button"
-          onClick={() => onLoadSample('floor_plan')}
-          className="hidden lg:inline-flex px-2 py-0.5 rounded bg-[#232b36] hover:bg-[#2d3847] text-[#a9b6c5] hover:text-white text-[11px] border border-[#313b49]"
+          onClick={onOpenSavedDrawings}
+          className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#232b36] hover:bg-[#2d3847] text-[#cbd5e1] hover:text-white text-[11px] border border-[#313b49]"
         >
-          Floor Plan
+          <FolderOpen className="w-3 h-3" />
+          <span>Saved</span>
         </button>
+        <button
+          type="button"
+          onClick={() => onLoadSample('project')}
+          className="hidden xl:inline-flex px-2 py-0.5 rounded bg-[#232b36] hover:bg-[#2d3847] text-[#a9b6c5] hover:text-white text-[11px] border border-[#313b49]"
+        >
+          Project DXF
+        </button>
+        {user ? (
+          <button
+            type="button"
+            title={`Signed in as ${user.email ?? 'Google User'} — Click to sign out`}
+            onClick={onSignOut}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1d242e] hover:bg-[#2a3342] text-[#9fb0c3] hover:text-white text-[11px] border border-[#2f3a48]"
+          >
+            <LogOut className="w-3 h-3" />
+            <span className="hidden lg:inline max-w-[110px] truncate">
+              {user.displayName || user.email?.split('@')[0] || 'Account'}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1d242e] hover:bg-[#2a3342] text-[#cbd5e1] hover:text-white text-[11px] border border-[#354354]"
+          >
+            <LogIn className="w-3 h-3" />
+            <span>Sign in</span>
+          </button>
+        )}
         <button
           type="button"
           title="Commands & Shortcuts"
