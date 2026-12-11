@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -97,6 +98,7 @@ const GROUPS: Array<{ title: string; tools: ToolItem[] }> = [
     tools: [
       { id: 'DELAUNAY', label: 'Delaunay', shortcut: 'DELAUNAY', icon: <Triangle className="w-3.5 h-3.5" /> },
       { id: 'BREAKLINES', label: 'Break Lines', shortcut: 'BL', icon: <GitBranch className="w-3.5 h-3.5" /> },
+      { id: 'CUTFILL', label: 'Cut & Fill', shortcut: 'CF', icon: <ArrowUpDown className="w-3.5 h-3.5" /> },
     ],
   },
 ];

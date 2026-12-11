@@ -198,6 +198,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { divider: true },
         { label: 'Modelisation: Delaunay Triangles…', shortcut: 'DELAUNAY', action: () => onCommand('DELAUNAY') },
         { label: 'Modelisation: Break Lines…', shortcut: 'BL', action: () => onCommand('BREAKLINES') },
+        { label: 'Modelisation: Cut & Fill + Line 0…', shortcut: 'CF', action: () => onCommand('CUTFILL') },
       ],
     },
     {

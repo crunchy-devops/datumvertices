@@ -31,6 +31,7 @@ export type CommandId =
   | 'GETZ'
   | 'DELAUNAY'
   | 'BREAKLINES'
+  | 'CUTFILL'
   | 'UNDO'
   | 'REDO'
   | 'SELECTALL'
@@ -75,6 +76,7 @@ export const COMMAND_CATALOG: CommandDef[] = [
   { id: 'GETZ', aliases: ['ZTEXT', 'LISTZ'], label: 'Get Z Text', category: 'inquiry', description: 'Inspect and export Z text values from a layer' },
   { id: 'DELAUNAY', aliases: ['TIN', 'MESH', 'TRIANGULATE'], label: 'Delaunay', category: 'draw', description: 'Create 3D Delaunay triangles from XYZ points on a layer' },
   { id: 'BREAKLINES', aliases: ['BL', 'BREAKLINE'], label: 'Break Lines', category: 'draw', description: 'Create 3D model break lines from lines and polylines on a layer' },
+  { id: 'CUTFILL', aliases: ['CF', 'CUBATURE', 'DEBLAI', 'REMBLAI'], label: 'Cut & Fill', category: 'inquiry', description: 'Calculate Cut & Fill volumes and Line 0 between two 3D TIN layers' },
   { id: 'UNDO', aliases: ['U'], label: 'Undo', category: 'modify', description: 'Undo last operation' },
   { id: 'REDO', aliases: [], label: 'Redo', category: 'modify', description: 'Redo last undone operation' },
   { id: 'SELECTALL', aliases: ['AI_SELALL'], label: 'Select All', category: 'modify', description: 'Select all visible entities' },

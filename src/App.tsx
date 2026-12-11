@@ -9,6 +9,11 @@ import {
 } from './cad/commands';
 import { exportDrawingToSvg, parseDxf, serializeDxf } from './cad/dxf';
 import {
+  buildCutFillInDrawing,
+  type CutFillOptions,
+  type CutFillResult,
+} from './cad/cutfill';
+import {
   buildBreaklinesInDrawing,
   buildDelaunayInDrawing,
   type BreaklineOptions,
@@ -65,6 +70,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import { AssignZModal, type ZModalTab } from './components/AssignZModal';
 import { BreaklinesModal } from './components/BreaklinesModal';
 import { CommandLine } from './components/CommandLine';
+import { CutFillModal } from './components/CutFillModal';
 import { DelaunayModal } from './components/DelaunayModal';
 import { HelpModal } from './components/HelpModal';
 import { LayersPanel } from './components/LayersPanel';
@@ -149,6 +155,7 @@ export function App() {
   const [assignZInspectLayer, setAssignZInspectLayer] = useState<string | undefined>(undefined);
   const [showDelaunay, setShowDelaunay] = useState(false);
   const [showBreaklines, setShowBreaklines] = useState(false);
+  const [showCutFill, setShowCutFill] = useState(false);
   const [showSavedDrawings, setShowSavedDrawings] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [activeSavedId, setActiveSavedId] = useState<number | null>(null);
@@ -523,6 +530,10 @@ export function App() {
       }
       if (id === 'BREAKLINES') {
         setShowBreaklines(true);
+        return;
+      }
+      if (id === 'CUTFILL') {
+        setShowCutFill(true);
         return;
       }
       if (id === 'LIST') {
@@ -2028,6 +2039,64 @@ export function App() {
     [activeSavedId, appendLog, authUser, pushUndoSnapshot, setSelection],
   );
 
+  const handleAutoBuildMissingTins = useCallback(
+    (sourceLayers: string[]) => {
+      if (sourceLayers.length === 0) return;
+      const initial = drawingRef.current;
+      let next = initial;
+      const summaries: string[] = [];
+
+      for (const src of sourceLayers) {
+        const res = buildDelaunayInDrawing(next, {
+          sourceLayer: src,
+          outputLayer: `TIN_${src}`,
+          includeGeometryVertices: true,
+          includeBreaklines: true,
+          breaklineOutputLayer: `BL_${src}`,
+          replaceExisting: true,
+        });
+        if (res.triangles.length > 0) {
+          next = res.drawing;
+          summaries.push(`"${res.outputLayer}" (${res.triangles.length} tris)`);
+        }
+      }
+
+      if (summaries.length > 0) {
+        pushUndoSnapshot(initial.entities);
+        drawingRef.current = next;
+        setDrawing(next);
+        setSelection(new Set());
+        appendLog(`DELAUNAY: Auto-built ${summaries.join(' & ')}.`, 'command');
+      }
+    },
+    [appendLog, pushUndoSnapshot, setSelection],
+  );
+
+  const handleCalculateCutFill = useCallback(
+    (options: CutFillOptions): CutFillResult => {
+      const current = drawingRef.current;
+      const res = buildCutFillInDrawing(current, options);
+      if (res.overlapCellCount > 0) {
+        pushUndoSnapshot(current.entities);
+        drawingRef.current = res.drawing;
+        setDrawing(res.drawing);
+        setSelection(new Set());
+
+        const netSign = res.netVolume >= 0 ? '+' : '';
+        appendLog(
+          `CUTFILL ("${res.baseTinLayer}" vs "${res.designTinLayer}"): Cut (Déblai)=${res.cutVolume.toFixed(2)} m³ (${res.cutArea2d.toFixed(1)} m²), Fill (Remblai)=${res.fillVolume.toFixed(2)} m³ (${res.fillArea2d.toFixed(1)} m²), Net=${netSign}${res.netVolume.toFixed(2)} m³.`,
+          'command',
+        );
+        appendLog(
+          `LINE 0 ("${res.zeroLineLayer}"): ${res.zeroLines.length} 3D polyline(s), 2D len=${res.totalZeroLineLength2d.toFixed(2)} m, 3D len=${res.totalZeroLineLength3d.toFixed(2)} m.`,
+          'info',
+        );
+      }
+      return res;
+    },
+    [appendLog, pushUndoSnapshot, setSelection],
+  );
+
   const handleApplyAssignZ = useCallback(
     (options: AssignZOptions) => {
       pushUndoSnapshot(drawingRef.current.entities);
@@ -2319,6 +2388,14 @@ export function App() {
           onSignIn={handleSignIn}
           onGenerate={handleGenerateBreaklines}
           onClose={() => setShowBreaklines(false)}
+        />
+      )}
+      {showCutFill && (
+        <CutFillModal
+          drawing={drawing}
+          onAutoBuildMissingTins={handleAutoBuildMissingTins}
+          onCalculate={handleCalculateCutFill}
+          onClose={() => setShowCutFill(false)}
         />
       )}
     </div>
